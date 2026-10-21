@@ -14,4 +14,12 @@ contextBridge.exposeInMainWorld('cartoonApp', {
     ipcRenderer.on('cartoon:progress', listener);
     return () => ipcRenderer.removeListener('cartoon:progress', listener);
   },
+  onComplete: (callback) => {
+    if (typeof callback !== 'function') {
+      throw new TypeError('Completion listener must be a function.');
+    }
+    const listener = (_event, result) => callback(result);
+    ipcRenderer.on('cartoon:complete', listener);
+    return () => ipcRenderer.removeListener('cartoon:complete', listener);
+  },
 });

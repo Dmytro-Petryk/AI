@@ -48,8 +48,14 @@ The app expects:
 http://127.0.0.1:7860/sdapi/v1/txt2img
 ```
 
-The app sends a fixed 1024×1024 payload with a fixed seed. Draw Things must be
-running locally and have the SDXL model loaded when you render.
+The app sends only `prompt`, `seed`, `width`, `height`, and `steps` to Draw
+Things, using 1024×1024 and 20 steps. The prompt is the scene's `visual_prompt`.
+A single random seed is generated for each cartoon and reused for all ten
+Draw Things image requests (and passed into the ComfyUI workflow when it uses
+`{{SEED}}`). Draw Things must be running locally and have the SDXL model loaded
+when you render. Set `DRAW_THINGS_TXT2IMG_URL` if your local compatibility layer
+uses a different loopback URL. A shared seed can help consistency, but changing
+prompts can still alter character details.
 
 ### Optional: ComfyUI image-to-video
 
@@ -69,7 +75,8 @@ Export a workflow in **API format** from ComfyUI and save it as
    negative text-encoder nodes.
 3. Optionally use `{{WIDTH}}`, `{{HEIGHT}}`, `{{FRAMES}}`, `{{FPS}}`, and
    `{{SEED}}` as values in compatible model or sampler nodes. Defaults are
-   1024×576, 96 frames, 24 fps, and seed 424242 (four seconds nominal duration).
+   1024×576, 96 frames, 24 fps, and the per-cartoon locked seed (four seconds
+   nominal duration).
 4. Include a video save/output node that writes a video artifact. The app polls
    the queued job and downloads an MP4/MOV, WebM, MKV, or GIF result.
 
@@ -79,38 +86,35 @@ the uploaded image and produce a video output. If the workflow is missing, the
 server is offline, or generation fails, rendering continues with pan-and-zoom
 fallback and displays a warning.
 
-### Local neural voice (XTTS-compatible API)
+### Local neural voice (Kokoro API)
 
-Run a local neural TTS service with an XTTS-compatible endpoint. By default the
-app sends JSON to `http://127.0.0.1:8000/tts`:
+`npm start` launches the local Node.js Kokoro TTS server and waits for the model
+to finish loading before it opens Electron. The app sends JSON to
+`http://127.0.0.1:8000/v1/audio/speech`:
 
 ```json
 {
-  "text": "Dialogue for this scene",
-  "speaker_wav": "/Users/yourname/Library/Application Support/local-cartoon-maker/reference-voice.wav",
-  "language": "uk"
+  "input": "Dialogue for this scene",
+  "voice": "af_bella"
 }
 ```
 
-The service should return WAV, MP3, OGG, FLAC, AAC, or M4A audio bytes. JSON
-responses with base64 in `audio_base64`, `wav`, `audio`, or `audio_data` are
-also supported. Configure the TTS service and a reference voice WAV with
-environment variables before launching:
+The endpoint should return raw WAV bytes with `Content-Type: audio/wav`.
+Configure its loopback URL and Kokoro voice ID before launching if needed:
 
 ```sh
-TTS_API_URL=http://127.0.0.1:8000/tts \
-TTS_SPEAKER_WAV="$HOME/Voices/warm-female.wav" \
-TTS_LANGUAGE=uk \
+TTS_API_URL=http://127.0.0.1:8000/v1/audio/speech \
+TTS_VOICE=af_bella \
 npm run start
 ```
 
-The server and reference WAV must be accessible to the local service. The
-default reference path is
-`~/Library/Application Support/local-cartoon-maker/reference-voice.wav`.
-If the local TTS API is unreachable, times out, returns an error, or produces an
-unsupported format, the app reports **“Local TTS server offline, using system
-voice fallback”** and synthesizes that scene with macOS `/usr/bin/say`
-(`Samantha`). If that fallback also fails, the render reports both errors.
+The default voice is `af_bella`. The app reads the WAV response as an
+`ArrayBuffer`, writes it to a temporary `.wav` file, validates its RIFF/WAVE
+header, then passes that exact path to FFmpeg. If the local TTS API is unreachable, times out, returns an
+error, or produces an invalid WAV, the app reports **“Local TTS server offline,
+using system voice fallback”** and synthesizes that scene with macOS
+`/usr/bin/say` (`Samantha`). If that fallback also fails, the render reports
+both errors.
 
 ## Run in development
 
@@ -147,35 +151,40 @@ software, or services.
 ## Render and save
 
 1. Start Ollama and Draw Things locally.
-2. Launch the app and enter a story idea.
-3. Choose **Generate Preview**, then review the 10 chronological frames,
+2. From the project folder, run `npm start`. The launcher starts
+   `js_server.js`, waits until the Kokoro model reports that it has loaded,
+   then opens Electron. Closing Electron also stops the local TTS process.
+3. Enter a story idea.
+4. Choose **Generate Preview**, then review the 10 chronological frames,
    character anchor, visual prompts, and short dialogue lines.
-4. Enter feedback and choose **Update** as needed.
-5. Choose **Render Cartoon**. Each frame is generated in this order: 1024×1024
-   image, optional ComfyUI motion clip, neural voice track (or system fallback),
-   and FFmpeg assembly.
-   FFmpeg loops a short video clip as needed and uses `-shortest` to stop at
-   the dialogue end; if narration is shorter than the source clip, output ends
-   at the narration length. The status indicator reports local progress. The
-   MP4 is saved by default in the user's Movies folder under `Local Cartoon
-   Maker`.
+5. Enter feedback and choose **Update** as needed.
+6. Choose **Render Cartoon**. All ten frames use Draw Things txt2img with the
+   minimal supported payload and the same locked seed. Each frame then gets an
+   optional ComfyUI motion clip and a neural voice track (or the visible system
+   voice fallback). Temporary images, audio, clips, and the concat instruction
+   file stay in a private temporary workspace. FFmpeg concatenates the scene
+   segments into one 15-second MP4, padding the tail when needed or trimming
+   excess duration. Only `final_cartoon.mp4` is retained in the user's Movies
+   folder under `Local Cartoon Maker`; the player loads it automatically when
+   assembly completes.
 6. Play the result in the built-in video player or choose **Download / Save
    As…** to export it to another location.
 
-Generated work files are stored in the OS temporary directory and are not
-needed after rendering. Finished videos are retained in the Movies folder.
+Generated work files are removed from the OS temporary directory after
+rendering. The next successful render replaces the previous
+`final_cartoon.mp4`.
 
 ## Adjust local defaults
 
 The model, voice, seed, endpoints, and output resolution are constants near the
 top of `main.js`. Set `COMFYUI_URL` or `COMFYUI_WORKFLOW_PATH` to override the
 local ComfyUI service or workflow file location. Configure neural speech with
-`TTS_API_URL`, `TTS_SPEAKER_WAV`, and `TTS_LANGUAGE`. The SDXL payload is
+`TTS_API_URL` and `TTS_VOICE`. The SDXL payload is
 deliberately fixed at 1024×1024. Keep Ollama, Draw Things, ComfyUI, and the TTS
 server bound to localhost; the app accepts only loopback HTTP URLs for ComfyUI
 and neural TTS.
 
 > A fixed seed and shared screenplay prompts encourage character consistency,
-> but text-to-image generation cannot guarantee pixel-identical character
-> details from scene to scene. Actual generated motion requires a compatible
-> ComfyUI image-to-video workflow and locally installed model.
+> but txt2img does not guarantee identical details across frames. Actual
+> generated motion requires a compatible ComfyUI image-to-video workflow and
+> locally installed model.

@@ -1,12 +1,9 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { execFile as execFileCallback } from 'node:child_process';
-import { createWriteStream } from 'node:fs';
 import { promisify } from 'node:util';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import ffmpeg from 'fluent-ffmpeg';
 import ffmpegPath from 'ffmpeg-static';
 
@@ -15,7 +12,6 @@ const __dirname = path.dirname(__filename);
 const execFile = promisify(execFileCallback);
 const OLLAMA_URL = 'http://127.0.0.1:11434/api/generate';
 const OLLAMA_MODEL = 'llama3';
-const DRAW_THINGS_URL = 'http://127.0.0.1:7860/sdapi/v1/txt2img';
 function localServiceUrl(value, serviceName) {
   const url = new URL(value);
   if (
@@ -27,6 +23,12 @@ function localServiceUrl(value, serviceName) {
   return url;
 }
 
+const DRAW_THINGS_TXT2IMG_URL = localServiceUrl(
+  process.env.DRAW_THINGS_TXT2IMG_URL ??
+    'http://127.0.0.1:7860/sdapi/v1/txt2img',
+  'Draw Things',
+).href;
+
 function localHttpOrigin(value) {
   return localServiceUrl(value, 'COMFYUI').origin;
 }
@@ -34,13 +36,10 @@ const COMFYUI_URL = localHttpOrigin(
   process.env.COMFYUI_URL ?? 'http://127.0.0.1:8188',
 );
 const TTS_API_URL = localServiceUrl(
-  process.env.TTS_API_URL ?? 'http://127.0.0.1:8000/tts',
+  process.env.TTS_API_URL ?? 'http://127.0.0.1:8000/v1/audio/speech',
   'Local TTS',
 ).href;
-const TTS_SPEAKER_WAV =
-  process.env.TTS_SPEAKER_WAV ??
-  path.join(app.getPath('userData'), 'reference-voice.wav');
-const TTS_LANGUAGE = process.env.TTS_LANGUAGE ?? 'uk';
+const TTS_VOICE = process.env.TTS_VOICE ?? 'af_bella';
 const TTS_TIMEOUT_MS = 120_000;
 const COMFYUI_WORKFLOW_PATH =
   process.env.COMFYUI_WORKFLOW_PATH
@@ -50,9 +49,10 @@ const COMFYUI_POLL_INTERVAL_MS = 1_500;
 const COMFYUI_TIMEOUT_MS = 10 * 60 * 1_000;
 const STYLE_PROMPT =
   'cinematic cartoon animation, mid-motion action shot, physics-based fluid movement, animated facial expressions, Pixar style 3D animation, ambient particle movement, 24fps cinema style';
+const ROBOT_CHARACTER_ANCHOR =
+  'Cinematic 3D Pixar style shot of a specific continuous character: a cute little clean white round robot with blue eyes, solid metal body, seamless chassis, identical design; preserve this exact robot appearance in every frame';
 const NEGATIVE_PROMPT =
   'text, watermark, blurry, extra limbs, malformed, comic panels, collage, grid, multiple panels';
-const SEED = 424242;
 const IMAGE_WIDTH = 1024;
 const IMAGE_HEIGHT = 1024;
 const VIDEO_WIDTH = 1280;
@@ -62,6 +62,7 @@ const I2V_WIDTH = 1024;
 const I2V_HEIGHT = 576;
 const I2V_FRAMES = 96;
 const I2V_FPS = 24;
+const FINAL_VIDEO_DURATION_SECONDS = 15;
 const FALLBACK_VOICE = 'Samantha';
 const STORYBOARD_FRAME_COUNT = 10;
 const MAX_DIALOGUE_WORDS = 5;
@@ -337,19 +338,16 @@ ipcMain.handle(
   },
 );
 
-async function makeImage(prompt, destination) {
+async function makeImage(prompt, destination, seed) {
+  const anchoredPrompt = `${ROBOT_CHARACTER_ANCHOR}; ${prompt}`;
   const result = await requestJson(
-    DRAW_THINGS_URL,
+    DRAW_THINGS_TXT2IMG_URL,
     {
-      prompt: `${STYLE_PROMPT}, ${prompt}`,
-      negative_prompt: NEGATIVE_PROMPT,
-      seed: SEED,
+      prompt: anchoredPrompt,
+      seed,
       width: IMAGE_WIDTH,
       height: IMAGE_HEIGHT,
-      steps: 24,
-      cfg_scale: 7,
-      batch_size: 1,
-      n_iter: 1,
+      steps: 20,
     },
     300_000,
   );
@@ -550,7 +548,7 @@ async function waitForComfyVideo(promptId, destination, onProgress) {
 
 async function generateVideoFromImage(
   imagePath,
-  { prompt, destination, onProgress },
+  { prompt, seed, destination, onProgress },
 ) {
   if (!prompt || !destination || typeof onProgress !== 'function') {
     throw new Error('Video generation requires a prompt, destination, and progress callback.');
@@ -570,7 +568,7 @@ async function generateVideoFromImage(
       HEIGHT: I2V_HEIGHT,
       FRAMES: I2V_FRAMES,
       FPS: I2V_FPS,
-      SEED,
+      SEED: seed,
     },
     counts,
   );
@@ -595,43 +593,6 @@ async function generateVideoFromImage(
   await waitForComfyVideo(queued.prompt_id, destination, onProgress);
 }
 
-function detectAudioExtension(bytes, contentType = '') {
-  const mime = contentType.split(';', 1)[0].trim().toLowerCase();
-  if (bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
-      bytes.subarray(8, 12).toString('ascii') === 'WAVE') return '.wav';
-  if (bytes.subarray(0, 4).toString('ascii') === 'fLaC') return '.flac';
-  if (bytes.subarray(0, 4).toString('ascii') === 'OggS') return '.ogg';
-  if (bytes.subarray(0, 3).toString('ascii') === 'ID3' ||
-      (bytes.length > 1 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) {
-    return '.mp3';
-  }
-  if (bytes.subarray(4, 8).toString('ascii') === 'ftyp') return '.m4a';
-  if (mime.includes('wav') || mime.includes('wave')) return '.wav';
-  if (mime.includes('mpeg') || mime.includes('mp3')) return '.mp3';
-  if (mime.includes('ogg')) return '.ogg';
-  if (mime.includes('flac')) return '.flac';
-  if (mime.includes('mp4') || mime.includes('m4a')) return '.m4a';
-  if (mime.includes('aac')) return '.aac';
-  return null;
-}
-
-function decodeNeuralAudioJson(value) {
-  const encoded =
-    value.audio_base64 ??
-    value.wav ??
-    value.audio ??
-    value.audio_data;
-  if (typeof encoded !== 'string') {
-    throw new Error('Neural TTS JSON response did not contain base64 audio data.');
-  }
-
-  const dataUri = encoded.match(/^data:([^;,]+);base64,(.+)$/s);
-  const contentType = dataUri?.[1] ?? value.content_type ?? 'audio/wav';
-  const bytes = Buffer.from(dataUri?.[2] ?? encoded, 'base64');
-  if (!bytes.length) throw new Error('Neural TTS returned empty audio data.');
-  return { bytes, contentType };
-}
-
 async function synthesizeNeuralAudio(text, voiceSampleName, destination) {
   if (
     typeof text !== 'string' ||
@@ -640,60 +601,70 @@ async function synthesizeNeuralAudio(text, voiceSampleName, destination) {
     !voiceSampleName.trim() ||
     typeof destination !== 'string'
   ) {
-    throw new Error('Neural TTS requires dialogue, a speaker WAV path, and output path.');
+    throw new Error('Neural TTS requires dialogue, a voice ID, and output path.');
   }
 
-  const response = await fetch(TTS_API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'audio/wav, audio/*, application/json' },
-    body: JSON.stringify({
-      text,
-      speaker_wav: voiceSampleName,
-      language: TTS_LANGUAGE,
-    }),
-    signal: AbortSignal.timeout(TTS_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    const details = await response.text();
-    throw new Error(`Local TTS API returned HTTP ${response.status}: ${details}`);
-  }
+  const outputPath = destination.replace(/\.[^.]+$/, '.wav');
+  const temporaryPath = `${outputPath}.part`;
+  try {
+    const response = await fetch(TTS_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'audio/wav',
+      },
+      body: JSON.stringify({ input: text, voice: voiceSampleName }),
+      signal: AbortSignal.timeout(TTS_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      const details = await response.text();
+      throw new Error(
+        `Local TTS API returned HTTP ${response.status}: ${details}`,
+      );
+    }
 
-  const contentType = response.headers.get('content-type') ?? '';
-  let bytes;
-  let audioContentType = contentType;
-  const temporaryPath = `${destination}.response`;
-  if (contentType.toLowerCase().includes('application/json')) {
-    const result = await response.json();
-    ({ bytes, contentType: audioContentType } = decodeNeuralAudioJson(result));
-    await fs.writeFile(temporaryPath, bytes);
-  } else {
-    if (!response.body) throw new Error('Local TTS API returned an empty response.');
-    await pipeline(
-      Readable.fromWeb(response.body),
-      createWriteStream(temporaryPath),
-    );
+    const contentType = response.headers.get('content-type') ?? '';
+    if (
+      contentType &&
+      !contentType.toLowerCase().includes('audio/wav') &&
+      !contentType.toLowerCase().includes('audio/wave') &&
+      !contentType.toLowerCase().includes('application/octet-stream')
+    ) {
+      throw new Error(
+        `Kokoro returned an unexpected audio content type: ${contentType}.`,
+      );
+    }
+    const audioBuffer = Buffer.from(await response.arrayBuffer());
+    if (audioBuffer.length < 12) {
+      throw new Error('Kokoro returned an empty or truncated WAV file.');
+    }
+    await fs.writeFile(temporaryPath, audioBuffer);
     const handle = await fs.open(temporaryPath, 'r');
     try {
       const { size } = await handle.stat();
-      if (!size) throw new Error('Local TTS API returned an empty audio file.');
-      bytes = Buffer.alloc(16);
-      await handle.read(bytes, 0, bytes.length, 0);
+      if (size < 12) {
+        throw new Error('Kokoro returned an empty or truncated WAV file.');
+      }
+      const header = Buffer.alloc(12);
+      await handle.read(header, 0, header.length, 0);
+      if (
+        header.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+        header.subarray(8, 12).toString('ascii') !== 'WAVE'
+      ) {
+        throw new Error('Kokoro response is not a valid WAV file.');
+      }
     } finally {
       await handle.close();
     }
-  }
-
-  const extension = detectAudioExtension(bytes, audioContentType);
-  if (!extension) {
-    await fs.rm(temporaryPath, { force: true });
-    throw new Error(
-      `Local TTS returned an unsupported audio format (${audioContentType || 'unknown'}).`,
+    await fs.rename(temporaryPath, outputPath);
+    return outputPath;
+  } catch (error) {
+    console.error(
+      `[TTS] Neural audio request/validation failed at ${TTS_API_URL}: ${error.message}`,
     );
+    await fs.rm(temporaryPath, { force: true });
+    throw error;
   }
-
-  const outputPath = destination.replace(/\.[^.]+$/, extension);
-  await fs.rename(temporaryPath, outputPath);
-  return outputPath;
 }
 
 async function synthesizeSystemVoice(text, destination) {
@@ -718,13 +689,14 @@ async function makeVoice(dialogue, destination) {
     return {
       audioPath: await synthesizeNeuralAudio(
         dialogue,
-        TTS_SPEAKER_WAV,
+        TTS_VOICE,
         destination,
       ),
       warning: null,
     };
   } catch (error) {
-    await fs.rm(`${destination}.response`, { force: true });
+    await fs.rm(`${destination}.part`, { force: true });
+    console.error(`[TTS] Switching to macOS voice fallback: ${error.message}`);
     const warning =
       `Local TTS server offline, using system voice fallback. (${error.message})`;
     try {
@@ -792,15 +764,26 @@ function joinScenes(listPath, destination) {
     ffmpeg()
       .input(listPath)
       .inputOptions(['-f concat', '-safe 0'])
-      .outputOptions(['-c copy', '-movflags +faststart'])
+      .videoFilters([
+        `tpad=stop_mode=clone:stop_duration=${FINAL_VIDEO_DURATION_SECONDS}`,
+        `fps=${FPS}`,
+        'format=yuv420p',
+      ])
+      .audioFilters('apad')
+      .outputOptions([
+        '-c:v libx264',
+        '-preset medium',
+        '-crf 20',
+        '-c:a aac',
+        '-b:a 128k',
+        '-ar 44100',
+        `-t ${FINAL_VIDEO_DURATION_SECONDS}`,
+        '-movflags +faststart',
+      ])
       .on('error', reject)
       .on('end', resolve)
       .save(destination);
   });
-}
-
-function slug(value) {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'cartoon';
 }
 
 ipcMain.handle('cartoon:render', async (_event, story) => {
@@ -811,12 +794,17 @@ ipcMain.handle('cartoon:render', async (_event, story) => {
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}`;
   const workDir = path.join(app.getPath('temp'), 'local-cartoon-maker', runId);
   const outputDir = path.join(app.getPath('videos'), 'Local Cartoon Maker');
+  const outputPath = path.join(outputDir, 'final_cartoon.mp4');
+  const stagedOutputPath = path.join(workDir, 'final_cartoon.mp4');
+  let renderError = null;
 
   try {
     await fs.mkdir(workDir, { recursive: true });
     await fs.mkdir(outputDir, { recursive: true });
     const clips = [];
     const warnings = [];
+    const finalLockedSeed = Math.floor(Math.random() * 888888888) + 111111111;
+    let previousImagePath = null;
 
     for (const [index, scene] of story.storyboard.entries()) {
       const number = String(index + 1).padStart(2, '0');
@@ -833,12 +821,13 @@ ipcMain.handle('cartoon:render', async (_event, story) => {
         `Generating scene ${index + 1} image at 1024 × 1024…`,
         sceneProgress,
       );
-      await makeImage(scene.visual_prompt, imagePath);
+      await makeImage(scene.visual_prompt, imagePath, finalLockedSeed);
 
       let generatedVideoPath = null;
       try {
         await generateVideoFromImage(imagePath, {
           prompt: scene.visual_prompt,
+          seed: finalLockedSeed,
           destination: videoPath,
           onProgress: (message, percent) => {
             sendProgress(
@@ -884,29 +873,44 @@ ipcMain.handle('cartoon:render', async (_event, story) => {
       clips.push(clipPath);
     }
 
-    const concatPath = path.join(workDir, 'scenes.txt');
+    const concatPath = path.join(workDir, 'concat.txt');
     await fs.writeFile(concatPath, `${clips.map(concatEntry).join('\n')}\n`, 'utf8');
-    const outputPath = path.join(outputDir, `${slug(story.title)}-${runId}.mp4`);
     sendProgress('assemble', 'Joining scenes into the finished cartoon…', 95);
-    await joinScenes(concatPath, outputPath);
+    await joinScenes(concatPath, stagedOutputPath);
+    await fs.copyFile(stagedOutputPath, `${outputPath}.part-${runId}`);
+    await fs.rename(`${outputPath}.part-${runId}`, outputPath);
     generatedVideos.add(outputPath);
-    sendProgress(
-      'complete',
-      warnings.length
-        ? 'Your cartoon is ready; one or more local services used a fallback.'
-        : 'Your cartoon is ready to watch.',
-      100,
-    );
-    return {
+    const completedVideo = {
       path: outputPath,
       url: pathToFileURL(outputPath).href,
       warnings,
     };
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('cartoon:complete', completedVideo);
+    }
+    sendProgress(
+      'complete',
+      warnings.length
+        ? 'Your 15-second cartoon is ready; one or more local services used a fallback.'
+        : 'Your 15-second cartoon is ready to watch.',
+      100,
+    );
+    return completedVideo;
   } catch (error) {
+    renderError = error;
     sendProgress('error', error.message, 0);
     throw error;
   } finally {
     renderInProgress = false;
+    try {
+      await fs.rm(workDir, { recursive: true, force: true });
+      await fs.rm(`${outputPath}.part-${runId}`, { force: true });
+    } catch (cleanupError) {
+      console.error(
+        `[Render] Could not clean temporary render files: ${cleanupError.message}`,
+      );
+      if (!renderError) throw cleanupError;
+    }
   }
 });
 

@@ -83,7 +83,23 @@ function updateProgress(update) {
   progress.hidden = false;
 }
 
+function loadCompletedVideo(result) {
+  if (!result || typeof result.path !== 'string' || typeof result.url !== 'string') {
+    return;
+  }
+  finishedVideoPath = result.path;
+  video.src = result.url;
+  video.load();
+  saveButton.disabled = false;
+  if (result.warnings?.length) {
+    showWarning(result.warnings.join('\n'));
+  } else {
+    clearError();
+  }
+}
+
 window.cartoonApp.onProgress(updateProgress);
+window.cartoonApp.onComplete(loadCompletedVideo);
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -134,13 +150,7 @@ renderButton.addEventListener('click', async () => {
 
   try {
     const result = await window.cartoonApp.render(story);
-    finishedVideoPath = result.path;
-    video.src = result.url;
-    video.load();
-    saveButton.disabled = false;
-    if (result.warnings?.length) {
-      showWarning(result.warnings.join('\n'));
-    }
+    loadCompletedVideo(result);
   } catch (error) {
     showError(error.message);
   } finally {
