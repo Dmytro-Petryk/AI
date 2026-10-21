@@ -23,12 +23,6 @@ function localServiceUrl(value, serviceName) {
   return url;
 }
 
-const DRAW_THINGS_TXT2IMG_URL = localServiceUrl(
-  process.env.DRAW_THINGS_TXT2IMG_URL ??
-    'http://127.0.0.1:7860/sdapi/v1/txt2img',
-  'Draw Things',
-).href;
-
 function localHttpOrigin(value) {
   return localServiceUrl(value, 'COMFYUI').origin;
 }
@@ -41,35 +35,35 @@ const TTS_API_URL = localServiceUrl(
 ).href;
 const TTS_VOICE = process.env.TTS_VOICE ?? 'af_bella';
 const TTS_TIMEOUT_MS = 120_000;
+const DRAW_THINGS_TXT2IMG_URL = localServiceUrl(
+  process.env.DRAW_THINGS_TXT2IMG_URL ??
+    'http://127.0.0.1:7860/sdapi/v1/txt2img',
+  'Draw Things',
+).href;
 const COMFYUI_WORKFLOW_PATH =
   process.env.COMFYUI_WORKFLOW_PATH
     ? path.resolve(process.env.COMFYUI_WORKFLOW_PATH)
-    : path.join(app.getPath('userData'), 'comfyui-i2v-api-workflow.json');
+    : path.join(app.getPath('userData'), 'comfyui-t2v-api-workflow.json');
 const COMFYUI_POLL_INTERVAL_MS = 1_500;
-const COMFYUI_TIMEOUT_MS = 10 * 60 * 1_000;
+const COMFYUI_TIMEOUT_MS = 30 * 60 * 1_000;
 const STYLE_PROMPT =
-  'cinematic cartoon animation, mid-motion action shot, physics-based fluid movement, animated facial expressions, Pixar style 3D animation, ambient particle movement, 24fps cinema style';
+  'cinematic 3D cartoon animation, fluid continuous movement, expressive facial animation, consistent character design, cinematic lighting, 24fps';
 const ROBOT_CHARACTER_ANCHOR =
-  'Cinematic 3D Pixar style shot of a specific continuous character: a cute little clean white round robot with blue eyes, solid metal body, seamless chassis, identical design; preserve this exact robot appearance in every frame';
+  'A cute little clean white round robot with blue eyes and a solid seamless metal body; preserve this exact character design throughout the entire video';
 const NEGATIVE_PROMPT =
   'text, watermark, blurry, extra limbs, malformed, comic panels, collage, grid, multiple panels';
-const IMAGE_WIDTH = 1024;
-const IMAGE_HEIGHT = 1024;
-const VIDEO_WIDTH = 1280;
-const VIDEO_HEIGHT = 720;
-const FPS = 30;
-const I2V_WIDTH = 1024;
-const I2V_HEIGHT = 576;
-const I2V_FRAMES = 96;
-const I2V_FPS = 24;
-const FINAL_VIDEO_DURATION_SECONDS = 15;
+const VIDEO_WIDTH = 1024;
+const VIDEO_HEIGHT = 1024;
+const FPS = 24;
+const VIDEO_FRAME_COUNT = 360;
+const VIDEO_DURATION_SECONDS = VIDEO_FRAME_COUNT / FPS;
 const FALLBACK_VOICE = 'Samantha';
 const STORYBOARD_FRAME_COUNT = 10;
-const MAX_DIALOGUE_WORDS = 5;
-const STORYBOARD_JSON_SCHEMA = {
+const SCREENPLAY_JSON_SCHEMA = {
   type: 'object',
   properties: {
     title: { type: 'string' },
+    master_prompt: { type: 'string' },
     storyboard: {
       type: 'array',
       minItems: STORYBOARD_FRAME_COUNT,
@@ -77,11 +71,7 @@ const STORYBOARD_JSON_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          scene_number: {
-            type: 'integer',
-            minimum: 1,
-            maximum: STORYBOARD_FRAME_COUNT,
-          },
+          scene_number: { type: 'integer', minimum: 1, maximum: STORYBOARD_FRAME_COUNT },
           visual_prompt: { type: 'string' },
           dialogue: { type: 'string' },
         },
@@ -90,9 +80,13 @@ const STORYBOARD_JSON_SCHEMA = {
       },
     },
   },
-  required: ['title', 'storyboard'],
+  required: ['title', 'master_prompt', 'storyboard'],
   additionalProperties: false,
 };
+const IMAGE_WIDTH = 1024;
+const IMAGE_HEIGHT = 1024;
+const VIDEO_OUTPUT_WIDTH = 1280;
+const VIDEO_OUTPUT_HEIGHT = 720;
 
 if (!ffmpegPath) {
   throw new Error('Bundled FFmpeg binary was not found. Reinstall dependencies.');
@@ -184,53 +178,34 @@ function validateStory(story) {
     !story ||
     typeof story.title !== 'string' ||
     !story.title.trim() ||
+    typeof story.master_prompt !== 'string' ||
+    !story.master_prompt.trim() ||
     !Array.isArray(story.storyboard) ||
     story.storyboard.length !== STORYBOARD_FRAME_COUNT
   ) {
     throw new Error(
-      `The screenplay must have a title and exactly ${STORYBOARD_FRAME_COUNT} storyboard frames.`,
+      `The screenplay must include a title, master prompt, and exactly ${STORYBOARD_FRAME_COUNT} scenes.`,
     );
   }
+  if (story.title.length > 200 || story.master_prompt.length > 20_000) {
+    throw new Error('The screenplay title or master prompt is too long.');
+  }
 
-  let sharedAnchor;
   for (const [index, scene] of story.storyboard.entries()) {
-    const expectedNumber = index + 1;
     if (
       !scene ||
-      scene.scene_number !== expectedNumber ||
+      scene.scene_number !== index + 1 ||
       typeof scene.visual_prompt !== 'string' ||
       !scene.visual_prompt.trim() ||
       typeof scene.dialogue !== 'string' ||
       !scene.dialogue.trim()
     ) {
       throw new Error(
-        `Storyboard frame ${expectedNumber} must have scene_number ${expectedNumber}, a visual_prompt, and dialogue.`,
+        `Scene ${index + 1} must have its chronological scene number, visual prompt, and narration.`,
       );
     }
-
-    const anchorMatch = scene.visual_prompt.match(
-      /^CHARACTER ANCHOR: (.+?) \|\| ACTION: /s,
-    );
-    if (!anchorMatch?.[1]?.trim()) {
-      throw new Error(
-        `Frame ${expectedNumber} visual_prompt must start with "CHARACTER ANCHOR: <same character description> || ACTION:".`,
-      );
-    }
-    if (sharedAnchor === undefined) sharedAnchor = anchorMatch[1];
-    else if (anchorMatch[1] !== sharedAnchor) {
-      throw new Error(
-        `Frame ${expectedNumber} does not use the exact same character anchor as frame 1.`,
-      );
-    }
-
-    const dialogueWords =
-      scene.dialogue
-        .replace(/\[\[[^\]]*\]\]/g, ' ')
-        .match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? [];
-    if (dialogueWords.length > MAX_DIALOGUE_WORDS) {
-      throw new Error(
-        `Frame ${expectedNumber} dialogue has ${dialogueWords.length} words; keep each line to ${MAX_DIALOGUE_WORDS} words or fewer.`,
-      );
+    if (scene.visual_prompt.length > 4_000 || scene.dialogue.length > 500) {
+      throw new Error(`Scene ${index + 1} prompt or narration is too long.`);
     }
   }
   return story;
@@ -246,7 +221,7 @@ async function requestStory(prompt) {
       {
         model: OLLAMA_MODEL,
         prompt: currentPrompt,
-        format: STORYBOARD_JSON_SCHEMA,
+        format: SCREENPLAY_JSON_SCHEMA,
         stream: false,
         options: { temperature: attempt === 0 ? 0.7 : 0.2 },
       },
@@ -261,15 +236,14 @@ async function requestStory(prompt) {
     } catch (error) {
       lastError =
         error instanceof SyntaxError
-          ? new Error(`Ollama returned invalid storyboard JSON: ${error.message}`)
+          ? new Error(`Ollama returned invalid screenplay JSON: ${error.message}`)
           : error;
       if (attempt === 0) {
         currentPrompt = [
           prompt,
           'CORRECTION: Your previous response failed validation.',
-          `Return a valid JSON object with exactly ${STORYBOARD_FRAME_COUNT} frames numbered 1 through ${STORYBOARD_FRAME_COUNT} in order.`,
-          'Repeat the exact same character anchor text in every visual_prompt. Each visual_prompt must start "CHARACTER ANCHOR: <same description> || ACTION: <this frame’s visible action>".',
-          `Keep every dialogue line to ${MAX_DIALOGUE_WORDS} words or fewer.`,
+          `Return a valid JSON object containing a title, one continuous master_prompt, and exactly ${STORYBOARD_FRAME_COUNT} chronological storyboard scenes.`,
+          'Each scene must contain a sequential scene_number, one visual_prompt, and one short narration sentence in dialogue.',
           `Validation error: ${lastError.message}`,
         ].join('\n\n');
       }
@@ -277,7 +251,7 @@ async function requestStory(prompt) {
   }
 
   throw new Error(
-    `Ollama could not produce a valid 10-frame storyboard after one correction attempt: ${lastError?.message ?? 'unknown validation error'}`,
+    `Ollama could not produce a valid screenplay after one correction attempt: ${lastError?.message ?? 'unknown validation error'}`,
   );
 }
 
@@ -285,25 +259,22 @@ ipcMain.handle('story:generate', async (_event, idea) => {
   if (typeof idea !== 'string' || !idea.trim() || idea.length > 4000) {
     throw new Error('Enter a story idea of 1–4,000 characters.');
   }
-  sendProgress('story', 'Drafting your 10-frame storyboard locally…', 0);
+  sendProgress('story', 'Writing your continuous cartoon screenplay locally…', 0);
   const story = await requestStory(
     [
-      'You are an expert animation storyboard director for kids’ YouTube cartoons.',
-      `Break the user's idea into exactly ${STORYBOARD_FRAME_COUNT} sequential, chronological frames for a 15-second fast-paced cartoon, approximately 1.5 seconds per frame.`,
-      'Every frame must logically follow the previous one. Maintain strict continuity of character identity, appearance, clothing, props, and environment.',
-      'Choose one concise, distinctive character seed anchor from the idea. Repeat its exact text verbatim at the start of all 10 visual_prompt fields using this format: "CHARACTER ANCHOR: <same complete character description> || ACTION: <frame-specific shot and visible action>".',
-      'Describe one clear step in the ongoing action for each frame. The action must progress frame by frame; do not create unrelated shots, resets, alternate characters, comic panels, collages, or grids.',
-      `Make each visual_prompt suitable for image-to-video generation and include cinematic motion cues such as ${STYLE_PROMPT}.`,
-      `Keep each dialogue line to at most ${MAX_DIALOGUE_WORDS} spoken words, ideally 3–5 words. Use short, expressive phrases.`,
-      'Output valid JSON only, without markdown or conversational filler, matching this exact schema:',
-      '{"title":"short title","storyboard":[{"scene_number":1,"visual_prompt":"CHARACTER ANCHOR: <same anchor> || ACTION: <frame 1 action>","dialogue":"Short line!"},{"scene_number":2,"visual_prompt":"CHARACTER ANCHOR: <same anchor> || ACTION: <frame 2 action>","dialogue":"Short line!"}]}',
-      `The storyboard array must contain exactly ${STORYBOARD_FRAME_COUNT} objects, with scene_number values 1 through ${STORYBOARD_FRAME_COUNT} in order.`,
+      'You are an expert animation screenplay director for kids’ YouTube cartoons.',
+      `Write one detailed continuous master_prompt and also divide the action into exactly ${STORYBOARD_FRAME_COUNT} chronological scenes for an optional animated-still fallback.`,
+      'The master_prompt describes the complete continuous action, preserving character identity, appearance, props, setting, and temporal continuity.',
+      'Each storyboard visual_prompt describes one clear chronological moment suitable for a 1024x1024 cartoon illustration. Keep the character and setting consistent across all ten prompts.',
+      'Each scene dialogue must be one short narration sentence in chronological order; the ten dialogue sentences together should form one continuous narration of approximately 30–40 spoken words.',
+      `Include this consistent recurring character: ${ROBOT_CHARACTER_ANCHOR}. Use motion/animation cues such as ${STYLE_PROMPT}.`,
+      'Output valid JSON only with title, master_prompt, and storyboard fields matching the schema. Each storyboard item has scene_number, visual_prompt, dialogue.',
       `Story idea: ${idea.trim()}`,
     ].join('\n'),
   );
   sendProgress(
     'story',
-    '10-frame storyboard preview ready. Review or refine before rendering.',
+    'Continuous screenplay preview ready. Review or refine before rendering.',
     100,
   );
   return story;
@@ -324,26 +295,26 @@ ipcMain.handle(
     sendProgress('story', 'Applying your story changes locally…', 0);
     const revised = await requestStory(
       [
-        'Revise this kids’ cartoon storyboard according to the user feedback.',
-        `Return valid JSON only with a title and exactly ${STORYBOARD_FRAME_COUNT} storyboard frames, numbered 1 through ${STORYBOARD_FRAME_COUNT} in order.`,
-        'Keep the chronological action continuous; preserve character appearance, clothing, props, and setting unless the feedback explicitly changes them.',
-        'Repeat the same exact character seed anchor at the start of every visual_prompt using "CHARACTER ANCHOR: <same description> || ACTION: <frame-specific action>".',
-        `Each visual_prompt must be animation-ready and include motion cues such as ${STYLE_PROMPT}. Each dialogue line must have no more than ${MAX_DIALOGUE_WORDS} spoken words.`,
-        `Current storyboard JSON:\n${JSON.stringify(story)}`,
+        'Revise this kids’ cartoon screenplay according to the user feedback.',
+        `Return valid JSON only with a title, one detailed continuous master_prompt, and exactly ${STORYBOARD_FRAME_COUNT} storyboard scenes numbered in order.`,
+        'Preserve continuous action, character appearance, props, and setting unless the feedback explicitly changes them.',
+        `Each scene has a visual_prompt and a short chronological narration sentence. Together, the ten sentences should make around 30–40 spoken words. Include motion cues such as ${STYLE_PROMPT}.`,
+        `Current screenplay JSON:\n${JSON.stringify(story)}`,
         `User feedback:\n${feedback.trim()}`,
       ].join('\n\n'),
     );
-    sendProgress('story', 'Updated 10-frame storyboard is ready.', 100);
+    sendProgress('story', 'Updated continuous screenplay is ready.', 100);
     return revised;
   },
 );
 
 async function makeImage(prompt, destination, seed) {
-  const anchoredPrompt = `${ROBOT_CHARACTER_ANCHOR}; ${prompt}`;
+  const anchoredPrompt = `${ROBOT_CHARACTER_ANCHOR}. ${prompt}. ${STYLE_PROMPT}`;
   const result = await requestJson(
     DRAW_THINGS_TXT2IMG_URL,
     {
       prompt: anchoredPrompt,
+      negative_prompt: NEGATIVE_PROMPT,
       seed,
       width: IMAGE_WIDTH,
       height: IMAGE_HEIGHT,
@@ -359,7 +330,9 @@ async function makeImage(prompt, destination, seed) {
     encoded.replace(/^data:image\/[^;]+;base64,/, ''),
     'base64',
   );
-  if (!imageBuffer.length) throw new Error('Draw Things returned an empty image.');
+  if (!imageBuffer.length) {
+    throw new Error('Draw Things returned an empty image.');
+  }
   await fs.writeFile(destination, imageBuffer);
 }
 
@@ -416,47 +389,10 @@ async function loadComfyWorkflow() {
   }
 }
 
-async function uploadComfyImage(imagePath) {
-  const image = await fs.readFile(imagePath);
-  const form = new FormData();
-  form.append('image', new Blob([image], { type: 'image/png' }), path.basename(imagePath));
-  form.append('type', 'input');
-  form.append('overwrite', 'true');
-
-  let response;
-  try {
-    response = await fetch(`${COMFYUI_URL}/upload/image`, {
-      method: 'POST',
-      body: form,
-      signal: AbortSignal.timeout(30_000),
-    });
-  } catch (error) {
-    throw new Error(
-      `Could not reach local ComfyUI at ${COMFYUI_URL}. (${error.message})`,
-    );
-  }
-
-  const body = await response.text();
-  if (!response.ok) {
-    throw new Error(`ComfyUI image upload failed (HTTP ${response.status}): ${body}`);
-  }
-
-  let uploaded;
-  try {
-    uploaded = JSON.parse(body);
-  } catch (error) {
-    throw new Error(`ComfyUI upload returned invalid JSON: ${error.message}`);
-  }
-  if (typeof uploaded.name !== 'string' || !uploaded.name) {
-    throw new Error('ComfyUI upload response did not include the image name.');
-  }
-  return uploaded.name;
-}
-
 function findVideoOutputs(outputs) {
   const files = [];
   const seen = new Set();
-  const videoExtension = /\.(mp4|mov|webm|mkv|gif)$/i;
+  const videoExtension = /\.mp4$/i;
 
   function visit(value) {
     if (Array.isArray(value)) {
@@ -535,7 +471,7 @@ async function waitForComfyVideo(promptId, destination, onProgress) {
     const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1_000);
     const estimate = Math.min(84, 35 + Math.floor(elapsedSeconds / 6));
     onProgress(
-      `ComfyUI is generating scene motion… ${elapsedSeconds}s elapsed (status poll ${pollCount})`,
+      `ComfyUI is generating the continuous video… ${elapsedSeconds}s elapsed (status poll ${pollCount})`,
       estimate,
     );
     await new Promise((resolve) =>
@@ -543,41 +479,40 @@ async function waitForComfyVideo(promptId, destination, onProgress) {
     );
   }
 
-  throw new Error('ComfyUI video generation timed out after 10 minutes.');
+  throw new Error('ComfyUI video generation timed out after 30 minutes.');
 }
 
-async function generateVideoFromImage(
-  imagePath,
-  { prompt, seed, destination, onProgress },
-) {
+async function generateContinuousVideo({ prompt, seed, destination, onProgress }) {
   if (!prompt || !destination || typeof onProgress !== 'function') {
     throw new Error('Video generation requires a prompt, destination, and progress callback.');
   }
 
   const workflow = await loadComfyWorkflow();
-  onProgress('Uploading scene image to local ComfyUI…', 32);
-  const uploadedImageName = await uploadComfyImage(imagePath);
   const counts = {};
   const promptGraph = replaceWorkflowValues(
     workflow,
     {
-      IMAGE: uploadedImageName,
-      PROMPT: `${prompt}, ${STYLE_PROMPT}`,
+      PROMPT: prompt,
       NEGATIVE_PROMPT,
-      WIDTH: I2V_WIDTH,
-      HEIGHT: I2V_HEIGHT,
-      FRAMES: I2V_FRAMES,
-      FPS: I2V_FPS,
+      WIDTH: VIDEO_WIDTH,
+      HEIGHT: VIDEO_HEIGHT,
+      FRAMES: VIDEO_FRAME_COUNT,
+      FPS,
       SEED: seed,
     },
     counts,
   );
-  if (!counts.IMAGE) {
+  const requiredPlaceholders = ['PROMPT', 'WIDTH', 'HEIGHT', 'FRAMES', 'FPS'];
+  const missingPlaceholders = requiredPlaceholders.filter(
+    (placeholder) => !counts[placeholder],
+  );
+  if (missingPlaceholders.length) {
     throw new Error(
-      'ComfyUI workflow must use the {{IMAGE}} placeholder in its Load Image node.',
+      `ComfyUI text-to-video workflow must use these placeholders: ${missingPlaceholders.map((placeholder) => `{{${placeholder}}}`).join(', ')}.`,
     );
   }
 
+  onProgress('Submitting one continuous text-to-video workflow to ComfyUI…', 20);
   const queued = await requestJson(
     `${COMFYUI_URL}/prompt`,
     { prompt: promptGraph },
@@ -589,7 +524,7 @@ async function generateVideoFromImage(
     );
   }
 
-  onProgress('ComfyUI accepted the image-to-video workflow…', 36);
+  onProgress('ComfyUI accepted the continuous video workflow…', 25);
   await waitForComfyVideo(queued.prompt_id, destination, onProgress);
 }
 
@@ -712,29 +647,37 @@ async function makeVoice(dialogue, destination) {
   }
 }
 
-function renderScene({ imagePath, videoPath, audioPath, destination }) {
+function muxVideoAndVoice(videoPath, audioPath, destination) {
   return new Promise((resolve, reject) => {
-    const command = videoPath ? ffmpeg(videoPath) : ffmpeg(imagePath);
-    command
-      .inputOptions(
-        videoPath ? ['-stream_loop -1'] : ['-loop 1', `-framerate ${FPS}`],
-      )
-      .input(audioPath);
+    ffmpeg(videoPath)
+      .input(audioPath)
+      .outputOptions([
+        '-map 0:v:0',
+        '-map 1:a:0',
+        '-c:v copy',
+        '-c:a aac',
+        '-shortest',
+        '-movflags +faststart',
+      ])
+      .on('error', reject)
+      .on('end', resolve)
+      .save(destination);
+  });
+}
 
-    const videoFilters = [
-        `scale=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:force_original_aspect_ratio=decrease`,
-        `pad=${VIDEO_WIDTH}:${VIDEO_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black`,
-        'setsar=1',
-      ];
-    if (!videoPath) {
-      videoFilters.push(
-        `zoompan=z='min(zoom+0.0005,1.08)':x='(iw-iw/zoom)*(0.4+0.2*sin(on/180))':y='ih/2-(ih/zoom/2)':d=1:s=${VIDEO_WIDTH}x${VIDEO_HEIGHT}:fps=${FPS}`,
-      );
-    } else {
-      videoFilters.push(`fps=${FPS}`);
-    }
+function renderStillSegment({ imagePath, audioPath, destination, sceneIndex }) {
+  const panOffset = sceneIndex % 2 === 0 ? 0.35 : 0.65;
+  const videoFilters = [
+    `scale=${VIDEO_OUTPUT_WIDTH}:${VIDEO_OUTPUT_HEIGHT}:force_original_aspect_ratio=increase`,
+    `crop=${VIDEO_OUTPUT_WIDTH}:${VIDEO_OUTPUT_HEIGHT}`,
+    'setsar=1',
+    `zoompan=z='min(zoom+0.0005,1.10)':x='(iw-iw/zoom)*(${panOffset}+0.15*sin(on/150))':y='(ih-ih/zoom)*(0.5+0.15*cos(on/180))':d=1:s=${VIDEO_OUTPUT_WIDTH}x${VIDEO_OUTPUT_HEIGHT}:fps=${FPS}`,
+  ];
 
-    command
+  return new Promise((resolve, reject) => {
+    ffmpeg(imagePath)
+      .inputOptions(['-loop 1', `-framerate ${FPS}`])
+      .input(audioPath)
       .videoFilters(videoFilters)
       .outputOptions([
         '-map 0:v:0',
@@ -759,17 +702,12 @@ function concatEntry(filePath) {
   return `file '${filePath.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`;
 }
 
-function joinScenes(listPath, destination) {
+function joinSegments(listPath, destination) {
   return new Promise((resolve, reject) => {
     ffmpeg()
       .input(listPath)
       .inputOptions(['-f concat', '-safe 0'])
-      .videoFilters([
-        `tpad=stop_mode=clone:stop_duration=${FINAL_VIDEO_DURATION_SECONDS}`,
-        `fps=${FPS}`,
-        'format=yuv420p',
-      ])
-      .audioFilters('apad')
+      .videoFilters(['format=yuv420p'])
       .outputOptions([
         '-c:v libx264',
         '-preset medium',
@@ -777,7 +715,6 @@ function joinScenes(listPath, destination) {
         '-c:a aac',
         '-b:a 128k',
         '-ar 44100',
-        `-t ${FINAL_VIDEO_DURATION_SECONDS}`,
         '-movflags +faststart',
       ])
       .on('error', reject)
@@ -801,82 +738,89 @@ ipcMain.handle('cartoon:render', async (_event, story) => {
   try {
     await fs.mkdir(workDir, { recursive: true });
     await fs.mkdir(outputDir, { recursive: true });
-    const clips = [];
     const warnings = [];
-    const finalLockedSeed = Math.floor(Math.random() * 888888888) + 111111111;
-    let previousImagePath = null;
+    const seed = Math.floor(Math.random() * 888888888) + 111111111;
+    const generatedVideoPath = path.join(workDir, 'generated_video.mp4');
+    let useVideoFallback = false;
+    const masterPrompt = [
+      ROBOT_CHARACTER_ANCHOR,
+      story.master_prompt,
+      STYLE_PROMPT,
+      `Generate exactly ${VIDEO_FRAME_COUNT} frames at ${FPS} fps, ${VIDEO_WIDTH}x${VIDEO_HEIGHT}.`,
+    ].join('. ');
 
-    for (const [index, scene] of story.storyboard.entries()) {
-      const number = String(index + 1).padStart(2, '0');
-      const imagePath = path.join(workDir, `scene-${number}.png`);
-      const videoPath = path.join(workDir, `scene-${number}-i2v.mp4`);
-      const audioPath = path.join(workDir, `scene-${number}.wav`);
-      const clipPath = path.join(workDir, `scene-${number}.mp4`);
-      const sceneProgress = Math.round(
-        (index / story.storyboard.length) * 90,
-      );
-
-      sendProgress(
-        'image',
-        `Generating scene ${index + 1} image at 1024 × 1024…`,
-        sceneProgress,
-      );
-      await makeImage(scene.visual_prompt, imagePath, finalLockedSeed);
-
-      let generatedVideoPath = null;
-      try {
-        await generateVideoFromImage(imagePath, {
-          prompt: scene.visual_prompt,
-          seed: finalLockedSeed,
-          destination: videoPath,
-          onProgress: (message, percent) => {
-            sendProgress(
-              'video',
-              `Scene ${index + 1}: ${message}`,
-              sceneProgress + 5 + Math.round((percent / 100) * 18),
-            );
-          },
-        });
-        generatedVideoPath = videoPath;
-      } catch (error) {
-        const warning =
-          `Scene ${index + 1}: ${error.message} Falling back to the animated pan-and-zoom still.`;
-        warnings.push(warning);
-        sendProgress('fallback', warning, sceneProgress + 23);
-      }
-
-      sendProgress(
-        'voice',
-        `Synthesizing neural voice for scene ${index + 1}…`,
-        sceneProgress + 25,
-      );
-      const voiceResult = await makeVoice(scene.dialogue, audioPath);
-      if (voiceResult.warning) {
-        warnings.push(`Scene ${index + 1}: ${voiceResult.warning}`);
-        sendProgress(
-          'fallback',
-          `Scene ${index + 1}: ${voiceResult.warning}`,
-          sceneProgress + 28,
-        );
-      }
-      sendProgress(
-        'assemble',
-        `Matching scene ${index + 1} video to dialogue length…`,
-        sceneProgress + 27,
-      );
-      await renderScene({
-        imagePath,
-        videoPath: generatedVideoPath,
-        audioPath: voiceResult.audioPath,
-        destination: clipPath,
+    try {
+      await generateContinuousVideo({
+        prompt: masterPrompt,
+        seed,
+        destination: generatedVideoPath,
+        onProgress: (message, percent) => {
+          sendProgress('video', message, Math.min(75, percent));
+        },
       });
-      clips.push(clipPath);
+    } catch (error) {
+      useVideoFallback = true;
+      const warning = `ComfyUI video generation unavailable; using the animated still fallback. (${error.message})`;
+      warnings.push(warning);
+      console.warn(`[Render] ${warning}`);
+      sendProgress('fallback', warning, 5);
     }
 
-    const concatPath = path.join(workDir, 'concat.txt');
-    await fs.writeFile(concatPath, `${clips.map(concatEntry).join('\n')}\n`, 'utf8');
-    sendProgress('assemble', 'Joining scenes into the finished cartoon…', 95);
-    await joinScenes(concatPath, stagedOutputPath);
+    if (useVideoFallback) {
+      const segments = [];
+      for (const [index, scene] of story.storyboard.entries()) {
+        const number = String(index + 1).padStart(2, '0');
+        const imagePath = path.join(workDir, `scene-${number}.png`);
+        const audioPath = path.join(workDir, `scene-${number}.wav`);
+        const segmentPath = path.join(workDir, `scene-${number}.mp4`);
+        const progressPercent = Math.round((index / STORYBOARD_FRAME_COUNT) * 85);
+        sendProgress(
+          'image',
+          `Generating fallback scene ${index + 1} of ${STORYBOARD_FRAME_COUNT}…`,
+          progressPercent,
+        );
+        await makeImage(scene.visual_prompt, imagePath, seed);
+        sendProgress('voice', `Synthesizing narration ${index + 1}…`, progressPercent + 3);
+        const voiceResult = await makeVoice(scene.dialogue, audioPath);
+        if (voiceResult.warning) {
+          warnings.push(`Scene ${index + 1}: ${voiceResult.warning}`);
+        }
+        sendProgress(
+          'assemble',
+          `Animating scene ${index + 1} to match its narration…`,
+          progressPercent + 6,
+        );
+        await renderStillSegment({
+          imagePath,
+          audioPath: voiceResult.audioPath,
+          destination: segmentPath,
+          sceneIndex: index,
+        });
+        segments.push(segmentPath);
+      }
+      const concatPath = path.join(workDir, 'segments.txt');
+      await fs.writeFile(
+        concatPath,
+        `${segments.map(concatEntry).join('\n')}\n`,
+        'utf8',
+      );
+      sendProgress('assemble', 'Joining all animated scenes into one MP4…', 95);
+      await joinSegments(concatPath, stagedOutputPath);
+    } else {
+      const audioPath = path.join(workDir, 'full_speech.wav');
+      sendProgress('voice', 'Synthesizing the continuous narration…', 80);
+      const voiceResult = await makeVoice(
+        story.storyboard.map((scene) => scene.dialogue).join(' '),
+        audioPath,
+      );
+      if (voiceResult.warning) warnings.push(voiceResult.warning);
+      sendProgress('assemble', 'Muxing the continuous video and narration…', 92);
+      await muxVideoAndVoice(
+        generatedVideoPath,
+        voiceResult.audioPath,
+        stagedOutputPath,
+      );
+    }
     await fs.copyFile(stagedOutputPath, `${outputPath}.part-${runId}`);
     await fs.rename(`${outputPath}.part-${runId}`, outputPath);
     generatedVideos.add(outputPath);
@@ -891,8 +835,8 @@ ipcMain.handle('cartoon:render', async (_event, story) => {
     sendProgress(
       'complete',
       warnings.length
-        ? 'Your 15-second cartoon is ready; one or more local services used a fallback.'
-        : 'Your 15-second cartoon is ready to watch.',
+        ? 'Your cartoon is ready; one or more local services used a fallback.'
+        : 'Your cartoon is ready to watch.',
       100,
     );
     return completedVideo;

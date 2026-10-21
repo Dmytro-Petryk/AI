@@ -61,8 +61,7 @@
       .scene-card { padding: 16px; border: 1px solid var(--border); background: var(--surface-raised); border-radius: 13px; }
       .scene-card h4 { margin: 0 0 9px; color: #c3b6ff; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; }
       .scene-card p { margin: 7px 0 0; font-size: 14px; line-height: 1.55; }
-      .scene-prompt { color: #b4b4be; }
-      .scene-prompt::before { content: "Visual prompt · "; color: #858692; font-weight: 600; }
+      .master-prompt { color: #b4b4be; }
       .scene-dialogue { color: #e2d8ff; font-style: italic; }
       .feedback-panel { margin-top: 16px; }
       #progress { margin-top: 20px; }
@@ -83,7 +82,7 @@
       <header>
         <div class="topline"><span class="local-dot"></span> PRIVATE · RUNS ON THIS MAC</div>
         <h1>Local Cartoon Maker</h1>
-        <p class="subtitle">Turn an idea into a tightly paced, 10-frame cartoon. Your story, images, and voice stay on your Mac.</p>
+        <p class="subtitle">Turn an idea into a cartoon with direct video generation or an animated 10-scene fallback. Your story, images, and voice stay on your Mac.</p>
       </header>
 
       <section class="panel">
@@ -92,7 +91,7 @@
           <textarea id="idea" maxlength="4000" required placeholder="A tiny dragon discovers a mysterious glowing seed in the garden…"></textarea>
           <div class="button-row">
             <button id="preview-button" class="primary" type="submit">Generate Preview</button>
-            <span class="hint">Ollama drafts 10 sequential frames with consistent character prompts.</span>
+            <span class="hint">Ollama writes a continuous video prompt, ten scene prompts, and chronological narration.</span>
           </div>
         </form>
       </section>
@@ -100,12 +99,12 @@
       <section id="preview-section" hidden>
         <div class="section-top">
           <h2>Story preview</h2>
-          <span class="badge">10 FRAMES · ~15 SEC</span>
+          <span class="badge">10 CHRONOLOGICAL SCENES</span>
         </div>
         <div id="screenplay" class="panel scene-list"></div>
         <form id="refine-form" class="panel feedback-panel">
           <label for="feedback">Refine / Adjust Story</label>
-          <input id="feedback" maxlength="2000" placeholder="Change the dragon to a kitten, or make scene two more exciting…" />
+          <input id="feedback" maxlength="2000" placeholder="Change the character or adjust how the action unfolds…" />
           <div class="button-row">
             <button id="update-button" class="secondary" type="submit">Update</button>
             <button id="render-button" class="primary" type="button">Render Cartoon</button>

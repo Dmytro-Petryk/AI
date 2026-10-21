@@ -54,13 +54,24 @@ function renderPreview(nextStory) {
   title.textContent = story.title;
   screenplay.append(title);
 
+  const promptCard = document.createElement('article');
+  promptCard.className = 'scene-card';
+  const promptHeading = document.createElement('h4');
+  promptHeading.textContent = 'Master Screenplay Prompt';
+  const prompt = document.createElement('p');
+  prompt.className = 'master-prompt';
+  prompt.textContent = story.master_prompt;
+  promptCard.append(promptHeading, prompt);
+
+  screenplay.append(promptCard);
+
   story.storyboard.forEach((scene) => {
     const card = document.createElement('article');
     card.className = 'scene-card';
     const heading = document.createElement('h4');
-    heading.textContent = `Frame ${scene.scene_number}`;
+    heading.textContent = `Scene ${scene.scene_number}`;
     const visual = document.createElement('p');
-    visual.className = 'scene-prompt';
+    visual.className = 'master-prompt';
     visual.textContent = scene.visual_prompt;
     const dialogue = document.createElement('p');
     dialogue.className = 'scene-dialogue';
