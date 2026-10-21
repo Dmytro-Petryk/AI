@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' file:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>Local Cartoon Maker</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+        background: #101114;
+        color: #f4f4f6;
+        font-synthesis: none;
+        text-rendering: optimizeLegibility;
+        --surface: #191a1f;
+        --surface-raised: #202127;
+        --border: #303139;
+        --muted: #a3a4ad;
+        --accent: #a48bff;
+        --accent-strong: #8465fa;
+      }
+
+      * { box-sizing: border-box; }
+      body { margin: 0; min-width: 720px; }
+      main { width: min(920px, calc(100% - 64px)); margin: 46px auto 72px; }
+      .topline { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 13px; letter-spacing: .02em; }
+      .local-dot { width: 8px; height: 8px; border-radius: 50%; background: #69d6a0; box-shadow: 0 0 12px #69d68877; }
+      h1 { margin: 16px 0 8px; font-size: 38px; letter-spacing: -.04em; font-weight: 700; }
+      .subtitle { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.6; }
+      section { margin-top: 30px; }
+      .panel { padding: 22px; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); box-shadow: 0 12px 36px #0002; }
+      label, .section-heading { display: block; margin-bottom: 10px; font-size: 14px; font-weight: 600; }
+      textarea, input {
+        width: 100%; border: 1px solid var(--border); border-radius: 12px;
+        background: #111216; color: #f4f4f6; padding: 14px 15px;
+        font: inherit; line-height: 1.5; outline: none; transition: border-color .16s, box-shadow .16s;
+      }
+      textarea { min-height: 112px; resize: vertical; }
+      input { min-height: 48px; }
+      textarea:focus, input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px #a48bff24; }
+      .button-row { display: flex; gap: 10px; align-items: center; margin-top: 14px; }
+      button { min-height: 44px; border: 0; border-radius: 11px; padding: 0 18px; font: inherit; font-weight: 650; cursor: pointer; transition: background .16s, transform .16s, opacity .16s; }
+      button:not(:disabled):active { transform: translateY(1px); }
+      button:disabled { opacity: .45; cursor: not-allowed; }
+      .primary { color: #fff; background: var(--accent-strong); }
+      .primary:not(:disabled):hover { background: #967bff; }
+      .secondary { color: #f2efff; background: #302b43; }
+      .secondary:not(:disabled):hover { background: #3b3455; }
+      .quiet { color: #dedee4; background: #2a2b31; }
+      .hint { margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+      .section-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+      .section-top h2 { margin: 0; font-size: 19px; letter-spacing: -.02em; }
+      .badge { color: #c8baff; background: #302949; border: 1px solid #473d66; border-radius: 99px; padding: 6px 10px; font-size: 11px; }
+      .scene-list { display: grid; gap: 12px; }
+      .story-title { margin: 0 0 18px; font-size: 23px; letter-spacing: -.02em; }
+      .scene-card { padding: 16px; border: 1px solid var(--border); background: var(--surface-raised); border-radius: 13px; }
+      .scene-card h4 { margin: 0 0 9px; color: #c3b6ff; font-size: 13px; text-transform: uppercase; letter-spacing: .08em; }
+      .scene-card p { margin: 7px 0 0; font-size: 14px; line-height: 1.55; }
+      .scene-prompt { color: #b4b4be; }
+      .scene-prompt::before { content: "Visual prompt · "; color: #858692; font-weight: 600; }
+      .scene-dialogue { color: #e2d8ff; font-style: italic; }
+      .feedback-panel { margin-top: 16px; }
+      #progress { margin-top: 20px; }
+      .progress-copy { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 9px; color: var(--muted); font-size: 13px; }
+      progress { appearance: none; width: 100%; height: 7px; border: 0; border-radius: 8px; overflow: hidden; background: #2b2c33; }
+      progress::-webkit-progress-bar { background: #2b2c33; }
+      progress::-webkit-progress-value { background: linear-gradient(90deg, var(--accent-strong), #c1aaff); border-radius: 8px; transition: width .25s; }
+      .error { margin-top: 16px; padding: 13px 15px; color: #ffb7b7; background: #3c2024; border: 1px solid #69363a; border-radius: 12px; font-size: 13px; line-height: 1.5; }
+      .error.warning { color: #ffdf9a; background: #3b3020; border-color: #66502a; white-space: pre-line; }
+      .video-panel video { display: block; width: 100%; max-height: 520px; background: #08090b; border-radius: 12px; }
+      .video-actions { display: flex; justify-content: flex-end; margin-top: 14px; }
+      [hidden] { display: none !important; }
+      @media (max-width: 800px) { main { width: calc(100% - 36px); margin-top: 28px; } h1 { font-size: 31px; } .panel { padding: 17px; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="topline"><span class="local-dot"></span> PRIVATE · RUNS ON THIS MAC</div>
+        <h1>Local Cartoon Maker</h1>
+        <p class="subtitle">Turn an idea into a tightly paced, 10-frame cartoon. Your story, images, and voice stay on your Mac.</p>
+      </header>
+
+      <section class="panel">
+        <form id="idea-form">
+          <label for="idea">What should your cartoon be about?</label>
+          <textarea id="idea" maxlength="4000" required placeholder="A tiny dragon discovers a mysterious glowing seed in the garden…"></textarea>
+          <div class="button-row">
+            <button id="preview-button" class="primary" type="submit">Generate Preview</button>
+            <span class="hint">Ollama drafts 10 sequential frames with consistent character prompts.</span>
+          </div>
+        </form>
+      </section>
+
+      <section id="preview-section" hidden>
+        <div class="section-top">
+          <h2>Story preview</h2>
+          <span class="badge">10 FRAMES · ~15 SEC</span>
+        </div>
+        <div id="screenplay" class="panel scene-list"></div>
+        <form id="refine-form" class="panel feedback-panel">
+          <label for="feedback">Refine / Adjust Story</label>
+          <input id="feedback" maxlength="2000" placeholder="Change the dragon to a kitten, or make scene two more exciting…" />
+          <div class="button-row">
+            <button id="update-button" class="secondary" type="submit">Update</button>
+            <button id="render-button" class="primary" type="button">Render Cartoon</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="progress" class="panel" hidden aria-live="polite">
+        <div class="progress-copy"><span id="status-text">Ready</span><span>LOCAL</span></div>
+        <progress id="progress-bar" max="100" value="0"></progress>
+      </section>
+      <div id="error-banner" class="error" role="alert" hidden></div>
+
+      <section class="panel video-panel">
+        <div class="section-top">
+          <h2>Your cartoon</h2>
+          <span class="badge">MP4</span>
+        </div>
+        <video id="result-video" controls playsinline preload="metadata"></video>
+        <div class="video-actions">
+          <button id="save-button" class="quiet" type="button" disabled>Download / Save As…</button>
+        </div>
+      </section>
+    </main>
+    <script type="module" src="./renderer.js"></script>
+  </body>
+</html>

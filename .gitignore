@@ -1,0 +1,4 @@
+node_modules/
+.cartoon-work/
+output_cartoons/
+dist/
